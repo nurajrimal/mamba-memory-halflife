@@ -1,0 +1,10 @@
+# Install PyTorch first with a CUDA build that supports your GPU (Blackwell needs cu128 or newer):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
+torch>=2.7
+transformers>=4.46
+datasets>=2.19
+numpy
+scipy
+pandas
+matplotlib
+tabulate
