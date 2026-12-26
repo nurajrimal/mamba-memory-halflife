@@ -1,7 +1,7 @@
 # mamba-memory-halflife
 
 Code for **"What Does Mamba Forget, and When? Per-Concept Memory Half-Lives in the State of Selective State Space Models"**
-(Nuraj Rimal\*, Pratyush Acharya\*, Abin Timalsina, Habish Dhakal; \*equal contribution).
+(Nuraj Rimal\*, Pratyush Acharya\*, Abin Timalsina, Habish Dhakal, Piyush Mohan Bhattarai; \*equal contribution).
 
 We measure how long different kinds of information stay decodable from Mamba's recurrent (SSM) state as
 unrelated text accumulates: facts, sentiment, user opinions and topic. For each concept and layer we
