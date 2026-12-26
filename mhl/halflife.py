@@ -6,7 +6,14 @@ import warnings
 
 import numpy as np
 
-MIN_SIGNAL = 0.10  # require acc(0)-chance >= 10% of (1-chance), or info(0) >= 0.1 * log2 K, else "not decodable"
+# A readout counts as decodable at d=0 only if acc(0) - chance >= MIN_SIGNAL * (1 - chance)
+# (or info(0) >= MIN_SIGNAL * log2 K). Set from the command line with --min-signal.
+MIN_SIGNAL = 0.10
+
+
+def set_min_signal(v: float):
+    global MIN_SIGNAL
+    MIN_SIGNAL = float(v)
 
 
 def per_example_scores(probs: np.ndarray, y: np.ndarray):
@@ -30,7 +37,10 @@ def retention(m: np.ndarray, K: int, metric: str):
 
 
 def crossing(dists, r, level=0.5):
-    """First d with r(d) < level, interpolated in log(1+d). Returns (value, censored)."""
+    """First d with r(d) < level, interpolated in log(1+d). Returns (value, censored).
+    r(0) is 1 by construction; if r already drops below `level` at the first d>0 the
+    result is interpolated between 0 and that d, so use small distances (1, 2, 4) to
+    resolve very short half-lives."""
     if np.isnan(r).any():
         return np.nan, False
     x = np.log1p(np.asarray(dists, dtype=float))
@@ -69,7 +79,7 @@ def fit_curves(dists, r):
                 hl = p[0]
             elif name == "expfloor":
                 c = p[1]
-                hl = p[0] * math.log2((1 - c) / (0.5 - c)) if c < 0.5 else np.inf  # where r = 0.5
+                hl = p[0] * math.log2((1 - c) / (0.5 - c)) if c < 0.5 else np.inf
             else:
                 hl = p[0] * (2 ** (1 / p[1]) - 1)
             out[name] = {"halflife": float(hl), "sse": sse, "params": [float(v) for v in p]}
@@ -78,30 +88,67 @@ def fit_curves(dists, r):
     return out
 
 
-def analyze_readout(probs: np.ndarray, y: np.ndarray, dists, n_boot: int = 500, seed: int = 0):
-    """Full analysis of one readout. Returns (curve_rows, summary_rows) as lists of dicts."""
+def _cluster_index(groups, n):
+    """List of index arrays, one per cluster (single examples when groups is None)."""
+    if groups is None:
+        return None
+    groups = np.asarray(groups)
+    return [np.where(groups == g)[0] for g in np.unique(groups)]
+
+
+def _resample(rng, n, clusters):
+    if clusters is None:
+        return rng.integers(0, n, n)
+    pick = rng.integers(0, len(clusters), len(clusters))
+    return np.concatenate([clusters[c] for c in pick])
+
+
+def analyze_readout(probs, y, dists, n_boot=500, seed=0, groups=None, logp=None, transform=None):
+    """Full analysis of one readout. Returns (curve_rows, summary_rows).
+
+    probs      (nd, n, K) probabilities (ignored when logp/transform are given)
+    groups     cluster ids for the bootstrap (resample whole clusters); None = per example
+    logp, transform: if given, probs = transform(logp[:, idx]) is recomputed on every
+               bootstrap draw, so that data-dependent calibration is inside the bootstrap.
+
+    Bootstrap draws in which the readout is no longer decodable at d=0 count as a
+    half-life of 0 (not dropped), and their share is reported as frac_boot_undecodable.
+    """
+    if transform is not None:
+        probs = transform(logp)
     K = probs.shape[-1]
-    correct, info = per_example_scores(probs, y)
     n = len(y)
+    clusters = _cluster_index(groups, n)
     rng = np.random.default_rng(seed)
+    idx_draws = [_resample(rng, n, clusters) for _ in range(n_boot)]
+    correct, info = per_example_scores(probs, y)
+    if transform is not None:
+        boot_scores = []
+        for bi in idx_draws:
+            boot_scores.append(per_example_scores(transform(logp[:, bi]), y[bi]))
     curves, summ = [], []
-    for metric, per_ex in (("acc", correct), ("info", info)):
+    for mi, (metric, per_ex) in enumerate((("acc", correct), ("info", info))):
         m = per_ex.mean(1)
         r, ok = retention(m, K, metric)
         hl, cens = crossing(dists, r)
-        boots = []
+        boots, undec = [], 0
         if ok:
-            for _ in range(n_boot):
-                bi = rng.integers(0, n, n)
-                rb, okb = retention(per_ex[:, bi].mean(1), K, metric)
-                boots.append(crossing(dists, rb)[0] if okb else np.nan)
+            for b, bi in enumerate(idx_draws):
+                pe = boot_scores[b][mi] if transform is not None else per_ex[:, bi]
+                rb, okb = retention(pe.mean(1), K, metric)
+                if okb:
+                    boots.append(crossing(dists, rb)[0])
+                else:
+                    boots.append(0.0)
+                    undec += 1
         boots = np.array(boots, dtype=float)
-        boots = boots[~np.isnan(boots)]
         lo, hi = (np.quantile(boots, [0.025, 0.975], method="nearest") if len(boots) else (np.nan, np.nan))
         fits = fit_curves(dists, r)
         row = {"metric": metric, "K": K, "score_d0": float(m[0]), "decodable_at_d0": ok,
                "halflife": hl, "censored": cens, "ci_lo": float(lo), "ci_hi": float(hi),
-               "frac_boot_censored": float(np.isinf(boots).mean()) if len(boots) else np.nan}
+               "frac_boot_censored": float(np.isinf(boots).mean()) if len(boots) else np.nan,
+               "frac_boot_undecodable": undec / len(boots) if len(boots) else np.nan,
+               "boot_unit": "example" if clusters is None else "group", "min_signal": MIN_SIGNAL}
         for name, fr in fits.items():
             row[f"hl_{name}"] = fr["halflife"]
             row[f"sse_{name}"] = fr["sse"]
@@ -115,16 +162,38 @@ def analyze_readout(probs: np.ndarray, y: np.ndarray, dists, n_boot: int = 500, 
     return curves, summ
 
 
-def calibrate_behavioral(logp: np.ndarray):
-    """Contextual calibration: remove each candidate's mean log-prob at each distance
-    (the model's label prior), then renormalize over candidates."""
-    z = logp - logp.mean(axis=1, keepdims=True)
+# --------------------------------------------------------------------------- behavioral readouts
+def _softmax(z):
     z = z - z.max(-1, keepdims=True)
     p = np.exp(z)
     return p / p.sum(-1, keepdims=True)
 
 
 def raw_behavioral(logp: np.ndarray):
-    z = logp - logp.max(-1, keepdims=True)
-    p = np.exp(z)
-    return p / p.sum(-1, keepdims=True)
+    return _softmax(logp)
+
+
+def batch_calibrate(logp: np.ndarray):
+    """Batch calibration (Zhou et al., ICLR 2024): subtract each candidate's mean
+    log-prob over the evaluated examples at each distance, then renormalize.
+    Uses the test examples themselves, so put it inside the bootstrap."""
+    return _softmax(logp - logp.mean(axis=1, keepdims=True))
+
+
+calibrate_behavioral = batch_calibrate  # old name, kept for older scripts
+
+
+def contentfree_calibrate(logp: np.ndarray, logp_cf: np.ndarray):
+    """Contextual calibration (Zhao et al., ICML 2021): subtract the log-prob each
+    candidate gets after a content-free passage at the same distance.
+    logp (nd, n, K), logp_cf (nd, m, K) from m content-free sequences."""
+    prior = np.log(_softmax(logp_cf).mean(axis=1, keepdims=True).clip(1e-12))
+    return _softmax(logp - prior)
+
+
+def two_afc(logp: np.ndarray, y: np.ndarray, foil: np.ndarray):
+    """2-alternative readout: target answer vs a per-example foil (e.g. the other city
+    in fact_binding). Returns (probs (nd, n, 2), labels) with label 1 = target."""
+    n = len(y)
+    pair = np.stack([logp[:, np.arange(n), foil], logp[:, np.arange(n), y]], axis=-1)
+    return _softmax(pair), np.ones(n, dtype=int)

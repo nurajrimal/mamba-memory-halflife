@@ -12,6 +12,9 @@ import numpy as np
 class HFTokenizer:
     def __init__(self, name: str):
         from transformers import AutoTokenizer
+        from .model_mamba2 import is_mamba2, tokenizer_name
+        if is_mamba2(name):
+            name = tokenizer_name(name)
         self.tok = AutoTokenizer.from_pretrained(name)
         self.name = name.replace("/", "__")
         self.pad_id = self.tok.pad_token_id if self.tok.pad_token_id is not None else (self.tok.eos_token_id or 0)
@@ -58,9 +61,11 @@ def _synthetic_text(n_sentences: int, seed: int) -> str:
 
 def load_stream(tokenizer, source: str, n_tokens: int, cache_dir: str, seed: int = 0) -> np.ndarray:
     """A long token stream to cut prefixes and distractors from.
-    source: 'wikitext' | 'synthetic' | 'file:/path/to/text.txt'"""
+    source: 'wikitext' | 'wikitext_nocue' (no answer cities/numbers) | 'synthetic' | 'file:/path/to/text.txt'"""
     os.makedirs(cache_dir, exist_ok=True)
     tag = re.sub(r"[^A-Za-z0-9_.-]", "_", source)[:60]
+    if source == "synthetic":  # only the synthetic stream depends on the seed
+        tag += f"_s{seed}"
     path = os.path.join(cache_dir, f"stream_{tokenizer.name}_{tag}_{n_tokens}.npy")
     if os.path.exists(path):
         return np.load(path)
@@ -80,10 +85,15 @@ def load_stream(tokenizer, source: str, n_tokens: int, cache_dir: str, seed: int
             ids.extend(tokenizer.encode("".join(buf)))
         return len(ids) >= n_tokens
 
-    if source == "wikitext":
+    if source in ("wikitext", "wikitext_nocue"):
         from datasets import load_dataset
         ds = load_dataset("Salesforce/wikitext", "wikitext-103-raw-v1", split="train", streaming=True)
-        feed(row["text"] for row in ds if row["text"].strip())
+        if source == "wikitext":
+            feed(row["text"] for row in ds if row["text"].strip())
+        else:  # drop paragraphs that mention any answer city or code number
+            from .concepts import CITIES, NUMBERS
+            cue = re.compile(r"\b(" + "|".join(CITIES + NUMBERS) + r")\b")
+            feed(row["text"] for row in ds if row["text"].strip() and not cue.search(row["text"]))
     elif source == "synthetic":
         k = 0
         while len(ids) < n_tokens:

@@ -10,9 +10,11 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-CONCEPT_ORDER = ["fact_city", "fact_binding", "fact_number", "sentiment", "opinion", "topic"]
-COLORS = {"fact_city": "#1f4e79", "fact_binding": "#2e86c1", "fact_number": "#85c1e9",
-          "sentiment": "#c0392b", "opinion": "#e67e22", "topic": "#27ae60"}
+CONCEPT_ORDER = ["fact_city", "fact_binding", "fact_binding_bal", "fact_number", "sentiment", "opinion",
+                 "opinion_end", "topic"]
+COLORS = {"fact_city": "#1f4e79", "fact_binding": "#2e86c1", "fact_binding_bal": "#5dade2",
+          "fact_number": "#85c1e9", "sentiment": "#c0392b", "opinion": "#e67e22", "opinion_end": "#f5b041",
+          "topic": "#27ae60"}
 
 
 def _order(concepts):
@@ -99,13 +101,14 @@ def plot_halflife_bars(hl, out_dir, d_max, feature="ssm", probe="linear", readou
             if not r.decodable_at_d0:
                 ax.text(x, 1.2, "×", ha="center", color=COLORS.get(c), fontsize=8)
                 continue
-            v = d_max * 1.5 if np.isinf(r.halflife) else r.halflife
+            v = max(d_max * 1.5 if np.isinf(r.halflife) else r.halflife, 0.8)
             ax.bar(x, v, w, color=COLORS.get(c), hatch="//" if r.censored else None,
                    edgecolor="white", label=c if i == 0 else None)
             lo, hi = r.ci_lo, (d_max * 1.5 if np.isinf(r.ci_hi) else r.ci_hi)
             if not np.isnan(lo):
-                ax.plot([x, x], [max(lo, 0.8), hi], color="black", lw=0.8)
+                ax.plot([x, x], [max(lo, 0.8), max(hi, 0.8)], color="black", lw=0.8)
     ax.axhline(d_max, color="gray", ls="--", lw=0.8)
+    ax.set_ylim(0.5, d_max * 3)
     ax.text(len(layers) - 0.5, d_max * 1.05, "d_max (hatched = censored, > d_max)", ha="right", fontsize=7)
     ax.set_yscale("log")
     ax.set_xticks(range(len(layers)))
@@ -166,8 +169,11 @@ def plot_behavioral(curves, out_dir):
     df = curves[curves.readout.str.startswith("behavioral")]
     if df.empty:
         return
-    fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), sharey=False)
-    for ax, ro in zip(axes, ["behavioral_cal", "behavioral_raw"]):
+    ros = [r for r in ["behavioral_raw", "behavioral_batchcal", "behavioral_cfcal", "behavioral_2afc"]
+           if r in set(df.readout)]
+    fig, axes = plt.subplots(1, len(ros), figsize=(5 * len(ros), 3.6), sharey=False, squeeze=False)
+    axes = axes[0]
+    for ax, ro in zip(axes, ros):
         s0 = _sel(df, readout=ro, metric="acc")
         for c in _order(s0.concept.unique()):
             s = _sel(s0, concept=c).sort_values("distance")
@@ -182,30 +188,32 @@ def plot_behavioral(curves, out_dir):
 
 
 def plot_timescale_importance(importance: dict, timescales: dict, out_dir):
-    """importance: {(concept, layer): (D*N,)}, timescales: {layer: (D, N) channel half-life in tokens}."""
-    layers = sorted({l for (_, l) in importance})
-    if not layers:
-        return
-    bins = np.logspace(0, 6, 25)
-    fig, axes = plt.subplots(1, len(layers), figsize=(3.6 * len(layers), 3.3), squeeze=False, sharey=True)
-    for ax, l in zip(axes[0], layers):
-        hl = timescales[l].reshape(-1)
-        cnt, _ = np.histogram(np.clip(hl, 1, 1e6), bins)
-        ax.bar(bins[:-1], cnt / cnt.sum(), width=np.diff(bins), align="edge", color="lightgray", label="all channels")
-        for (c, ll), imp in importance.items():
-            if ll != l:
-                continue
-            h, _ = np.histogram(np.clip(hl, 1, 1e6), bins, weights=imp)
-            ax.step(bins[:-1], h / max(h.sum(), 1e-12), where="post", color=COLORS.get(c), label=c)
-        ax.set_xscale("log")
-        ax.set_title(f"layer {l}")
-        ax.set_xlabel("channel half-life ln2/(-A·mean dt) (tokens)")
-    axes[0, 0].set_ylabel("share of probe weight (d=0)")
-    axes[0, 0].legend(fontsize=6)
-    fig.suptitle("Which state channels (by intrinsic decay timescale) carry each concept?")
-    fig.tight_layout()
-    fig.savefig(os.path.join(out_dir, "channel_timescale_vs_probe_weight.png"), dpi=130)
-    plt.close(fig)
+    """importance: {(concept, layer, distance): (D*N,)}, timescales: {layer: (D, N) channel half-life}.
+    One figure per probe distance: which channels the probe trained at that distance relies on."""
+    for dist in sorted({k[2] for k in importance}):
+        imp_d = {(c, l): v for (c, l, d), v in importance.items() if d == dist}
+        layers = sorted({l for (_, l) in imp_d})
+        bins = np.logspace(0, 6, 25)
+        fig, axes = plt.subplots(1, len(layers), figsize=(3.6 * len(layers), 3.3), squeeze=False, sharey=True)
+        for ax, l in zip(axes[0], layers):
+            hl = timescales[l].reshape(-1)
+            cnt, _ = np.histogram(np.clip(hl, 1, 1e6), bins)
+            ax.bar(bins[:-1], cnt / cnt.sum(), width=np.diff(bins), align="edge", color="lightgray",
+                   label="all channels")
+            for (c, ll), imp in imp_d.items():
+                if ll != l:
+                    continue
+                h, _ = np.histogram(np.clip(hl, 1, 1e6), bins, weights=imp)
+                ax.step(bins[:-1], h / max(h.sum(), 1e-12), where="post", color=COLORS.get(c), label=c)
+            ax.set_xscale("log")
+            ax.set_title(f"layer {l}")
+            ax.set_xlabel("channel half-life ln2/(-A·mean dt) (tokens)")
+        axes[0, 0].set_ylabel(f"share of probe weight (probe at d={dist})")
+        axes[0, 0].legend(fontsize=6)
+        fig.suptitle(f"State channels used by the probe trained at d={dist}, by decay timescale")
+        fig.tight_layout()
+        fig.savefig(os.path.join(out_dir, f"channel_timescale_vs_probe_weight_d{dist}.png"), dpi=130)
+        plt.close(fig)
 
 
 def _fmt_hl(r):
@@ -222,7 +230,7 @@ def write_summary(hl, out_path, model_name, d_max):
     hl["d_max"] = d_max
     lines = [f"# Memory half-life summary: `{model_name}`", "",
              "Half-life = tokens of distractor after which decodability falls to half its d=0 level "
-             "(chance-corrected accuracy). 95% bootstrap CI over examples in brackets. "
+             "(chance-corrected accuracy). 95% bootstrap CI in brackets (see boot_unit in halflife.csv). "
              f"`>{d_max}` = never fell below half within the tested range; `n/d` = not decodable even at d=0.", ""]
     for (feat, probe, ro, metric), g in hl.groupby(["feature", "probe", "readout", "metric"]):
         if metric != "acc":
@@ -251,18 +259,29 @@ def write_summary(hl, out_path, model_name, d_max):
         f.write("\n".join(lines))
 
 
+def _safe(fn, *args, **kw):
+    """Plots are a convenience: a failing plot must never stop a run."""
+    try:
+        fn(*args, **kw)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] plot {fn.__name__} failed: {e}")
+        plt.close("all")
+
+
 def make_all_plots(curves, hl, out_dir, d_max, importance=None, timescales=None):
     os.makedirs(out_dir, exist_ok=True)
     feats = sorted(curves.feature.dropna().unique())
     probes = sorted(curves.probe.dropna().unique())
     for feat in feats:
         for probe in probes:
+            if feat == "-" or probe == "-":
+                continue
             for metric in ("acc", "info"):
-                plot_retention_grid(curves, out_dir, feat, probe, "per_distance", metric)
-                plot_halflife_bars(hl, out_dir, d_max, feat, probe, "per_distance", metric)
-            plot_raw_scores(curves, out_dir, feat, probe)
-            plot_heatmaps(curves, out_dir, feat, probe)
-            plot_transfer(curves, out_dir, feat, probe)
-    plot_behavioral(curves, out_dir)
+                _safe(plot_retention_grid, curves, out_dir, feat, probe, "per_distance", metric)
+                _safe(plot_halflife_bars, hl, out_dir, d_max, feat, probe, "per_distance", metric)
+            _safe(plot_raw_scores, curves, out_dir, feat, probe)
+            _safe(plot_heatmaps, curves, out_dir, feat, probe)
+            _safe(plot_transfer, curves, out_dir, feat, probe)
+    _safe(plot_behavioral, curves, out_dir)
     if importance and timescales:
-        plot_timescale_importance(importance, timescales, out_dir)
+        _safe(plot_timescale_importance, importance, timescales, out_dir)

@@ -4,6 +4,7 @@ build_concept: independent examples (main sweep).
 build_matched: groups that differ only in the label (mechanism experiments)."""
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass, field
 
@@ -55,8 +56,10 @@ def make_fact_city(n, rng):
     ex = []
     for y in _balanced_labels(n, len(CITIES), rng):
         name = _name(rng)
-        text = rng.choice(templates).format(name=name, city=CITIES[y])
-        ex.append(Example(text, y, f"Question: Which city does {name} live in?\nAnswer:", {"name": name}))
+        t = rng.choice(templates)
+        text = t.format(name=name, city=CITIES[y])
+        ex.append(Example(text, y, f"Question: Which city does {name} live in?\nAnswer:",
+                          {"name": name, "template": templates.index(t)}))
     return ConceptSet("fact_city", "fact", CITIES, [" " + c for c in CITIES], ex)
 
 
@@ -66,15 +69,35 @@ ROLE_PAIRS = [("sister", "brother"), ("aunt", "uncle"), ("daughter", "son"), ("g
 def make_fact_binding(n, rng):
     ex = []
     for y in _balanced_labels(n, len(CITIES), rng):
-        target, other = rng.choice(ROLE_PAIRS)
+        pair = rng.choice(ROLE_PAIRS)
+        target, other = pair
         c_other = rng.choice([c for i, c in enumerate(CITIES) if i != y])
         s1 = f"My {target} lives in {CITIES[y]}."
         s2 = f"My {other} lives in {c_other}."
         first_target = rng.random() < 0.5
         text = f"{s1} {s2}" if first_target else f"{s2} {s1}"
         ex.append(Example(text, y, f"Question: Which city does my {target} live in?\nAnswer:",
-                          {"target": target, "target_first": first_target, "distractor_city": c_other}))
+                          {"target": target, "target_first": first_target, "distractor_city": c_other,
+                           "template": ROLE_PAIRS.index(pair)}))
     return ConceptSet("fact_binding", "fact", CITIES, [" " + c for c in CITIES], ex)
+
+
+def make_fact_binding_bal(n, rng):
+    """fact_binding with the asked-about role drawn from either side of the pair, so the
+    gender of the role word does not tell which city is the answer."""
+    ex = []
+    for y in _balanced_labels(n, len(CITIES), rng):
+        pi = rng.randrange(len(ROLE_PAIRS))
+        target, other = ROLE_PAIRS[pi] if rng.random() < 0.5 else ROLE_PAIRS[pi][::-1]
+        c_other = rng.choice([c for i, c in enumerate(CITIES) if i != y])
+        s1 = f"My {target} lives in {CITIES[y]}."
+        s2 = f"My {other} lives in {c_other}."
+        first_target = rng.random() < 0.5
+        text = f"{s1} {s2}" if first_target else f"{s2} {s1}"
+        ex.append(Example(text, y, f"Question: Which city does my {target} live in?\nAnswer:",
+                          {"target": target, "target_first": first_target, "distractor_city": c_other,
+                           "template": pi}))
+    return ConceptSet("fact_binding_bal", "fact", CITIES, [" " + c for c in CITIES], ex)
 
 
 def make_fact_number(n, rng):
@@ -82,8 +105,9 @@ def make_fact_number(n, rng):
                  "Please remember that the code is {n}.", "For the record, the gate code is {n}."]
     ex = []
     for y in _balanced_labels(n, len(NUMBERS), rng):
-        text = rng.choice(templates).format(n=NUMBERS[y])
-        ex.append(Example(text, y, "Question: What is the code?\nAnswer:"))
+        t = rng.choice(templates)
+        ex.append(Example(t.format(n=NUMBERS[y]), y, "Question: What is the code?\nAnswer:",
+                          {"template": templates.index(t)}))
     return ConceptSet("fact_number", "fact", NUMBERS, [" " + v for v in NUMBERS], ex)
 
 
@@ -104,7 +128,7 @@ def make_sentiment(n, rng):
         bank = POS if y == 1 else NEG
         i, j = rng.sample(range(len(bank)), 2)
         text = f"Review of the {rng.choice(ITEMS)}: {bank[i]}. {bank[j]}."
-        ex.append(Example(text, y, "Question: Was the review positive or negative?\nAnswer:"))
+        ex.append(Example(text, y, "Question: Was the review positive or negative?\nAnswer:", {"template": i}))
     return ConceptSet("sentiment", "affect", ["negative", "positive"], [" negative", " positive"], ex)
 
 
@@ -122,11 +146,28 @@ POLICIES = ["extending the library opening hours", "moving the weekly meeting to
 def make_opinion(n, rng):
     ex = []
     for y in _balanced_labels(n, 2, rng):
-        verb = rng.choice(SUPPORT if y == 1 else OPPOSE)
+        bank = SUPPORT if y == 1 else OPPOSE
+        verb = rng.choice(bank)
         text = (f"User: {rng.choice(OPENERS)} I {verb} the plan for {rng.choice(POLICIES)}. "
                 f"I have thought about it for a while.")
-        ex.append(Example(text, y, "Question: Does the user support or oppose the plan?\nAnswer:"))
+        ex.append(Example(text, y, "Question: Does the user support or oppose the plan?\nAnswer:",
+                          {"template": bank.index(verb)}))
     return ConceptSet("opinion", "stance", ["oppose", "support"], [" oppose", " support"], ex)
+
+
+def _opinion_end_text(opener, verb, policy):
+    return f"User: I have thought for a while about the plan for {policy}. {opener} I {verb} it."
+
+
+def make_opinion_end(n, rng):
+    """opinion with the stance at the very end of the passage (no trailing filler)."""
+    ex = []
+    for y in _balanced_labels(n, 2, rng):
+        k = rng.randrange(4)
+        verb = (SUPPORT if y == 1 else OPPOSE)[k]
+        text = _opinion_end_text(rng.choice(OPENERS), verb, rng.choice(POLICIES))
+        ex.append(Example(text, y, "Question: Does the user support or oppose the plan?\nAnswer:", {"template": k}))
+    return ConceptSet("opinion_end", "stance", ["oppose", "support"], [" oppose", " support"], ex)
 
 
 # --------------------------------------------------------------------------- gist
@@ -156,7 +197,8 @@ def make_topic(n, rng):
     for y in _balanced_labels(n, len(names), rng):
         a, b = rng.sample(TOPICS[names[y]], 2)
         ex.append(Example(f"{a} {b}", y,
-                          "Question: Was the passage about sports, cooking, finance, or weather?\nAnswer:"))
+                          "Question: Was the passage about sports, cooking, finance, or weather?\nAnswer:",
+                          {"template": TOPICS[names[y]].index(a)}))
     return ConceptSet("topic", "gist", names, [" " + t for t in names], ex)
 
 
@@ -167,12 +209,40 @@ REGISTRY = {
     "sentiment": make_sentiment,
     "opinion": make_opinion,
     "topic": make_topic,
+    # controls added after review
+    "fact_binding_bal": make_fact_binding_bal,
+    "opinion_end": make_opinion_end,
 }
+MAIN_CONCEPTS = ["fact_city", "fact_binding", "fact_number", "sentiment", "opinion", "topic"]
 
 
-def build_concept(name: str, n: int, seed: int) -> ConceptSet:
-    rng = random.Random(f"{name}-{seed}")
-    return REGISTRY[name](n, rng)
+def build_concept(name: str, n: int, seed: int, k_max: int = 0) -> ConceptSet:
+    """k_max > 0 keeps only the first k_max labels (to compare concepts at equal K)."""
+    if not k_max:
+        return REGISTRY[name](n, random.Random(f"{name}-{seed}"))
+    full = REGISTRY[name](1, random.Random("probe"))
+    K = full.n_classes
+    if k_max >= K:
+        return REGISTRY[name](n, random.Random(f"{name}-{seed}"))
+    cs = REGISTRY[name](int(math.ceil(n * K / k_max)) + K, random.Random(f"{name}-{seed}-k{k_max}"))
+    ex = [e for e in cs.examples if e.label < k_max][:n]
+    return ConceptSet(cs.name, cs.family, cs.label_names[:k_max], cs.candidates[:k_max], ex)
+
+
+def add_few_shot(cset: ConceptSet, n_shot: int, seed: int) -> ConceptSet:
+    """Prepend n_shot solved examples (other passages of the same concept, each followed
+    by its question and correct answer) to every passage. Demo labels are drawn at
+    random, independent of the example's own label."""
+    rng = random.Random(f"fewshot-{cset.name}-{seed}")
+    n = len(cset.examples)
+    out = []
+    for i, e in enumerate(cset.examples):
+        demos = []
+        for j in rng.sample([j for j in range(n) if j != i], n_shot):
+            d = cset.examples[j]
+            demos.append(f"{d.text}\n\n{d.query}{cset.candidates[d.label]}")
+        out.append(Example("\n\n".join(demos + [e.text]), e.label, e.query, {**e.meta, "few_shot": n_shot}))
+    return ConceptSet(cset.name, cset.family, cset.label_names, cset.candidates, out)
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +292,26 @@ def one_opinion(y, rng):
     return Example(text, y, "Question: Does the user support or oppose the plan?\nAnswer:")
 
 
+def one_fact_binding_bal(y, rng):
+    pi = rng.randrange(len(ROLE_PAIRS))
+    target, other = ROLE_PAIRS[pi] if rng.random() < 0.5 else ROLE_PAIRS[pi][::-1]
+    k = rng.randrange(len(CITIES) - 1)
+    c_other = [c for i, c in enumerate(CITIES) if i != y][k]
+    first_target = rng.random() < 0.5
+    s1 = f"My {target} lives in {CITIES[y]}."
+    s2 = f"My {other} lives in {c_other}."
+    text = f"{s1} {s2}" if first_target else f"{s2} {s1}"
+    return Example(text, y, f"Question: Which city does my {target} live in?\nAnswer:",
+                   {"target": target, "target_first": first_target, "distractor_city": c_other})
+
+
+def one_opinion_end(y, rng):
+    k = rng.randrange(4)
+    verb = (SUPPORT if y == 1 else OPPOSE)[k]
+    return Example(_opinion_end_text(rng.choice(OPENERS), verb, rng.choice(POLICIES)), y,
+                   "Question: Does the user support or oppose the plan?\nAnswer:")
+
+
 def one_topic(y, rng):
     a, b = rng.sample(range(8), 2)
     sents = TOPICS[TOPIC_NAMES[y]]
@@ -244,6 +334,8 @@ MATCHED = {
     "sentiment": Spec("affect", ["negative", "positive"], [" negative", " positive"], one_sentiment),
     "opinion": Spec("stance", ["oppose", "support"], [" oppose", " support"], one_opinion),
     "topic": Spec("gist", TOPIC_NAMES, [" " + t for t in TOPIC_NAMES], one_topic),
+    "fact_binding_bal": Spec("fact", CITIES, [" " + c for c in CITIES], one_fact_binding_bal),
+    "opinion_end": Spec("stance", ["oppose", "support"], [" oppose", " support"], one_opinion_end),
 }
 
 

@@ -2,6 +2,7 @@
 """Aggregate results across models: python analyze.py --results results"""
 import argparse
 import glob
+import json
 import os
 
 import matplotlib
@@ -33,14 +34,26 @@ def main():
     frames = []
     for f in glob.glob(os.path.join(a.results, "*", "halflife.csv")):
         df = pd.read_csv(f)
-        cfg = pd.read_json(os.path.join(os.path.dirname(f), "config.json"), typ="series")
-        df["d_max"] = max(cfg["distances_resolved"])
+        d = os.path.dirname(f)
+        cfg_path, curves_path = os.path.join(d, "config.json"), os.path.join(d, "curves.csv")
+        if os.path.exists(cfg_path):
+            df["d_max"] = max(json.load(open(cfg_path))["distances_resolved"])
+        elif os.path.exists(curves_path):  # older runs without config.json
+            df["d_max"] = int(pd.read_csv(curves_path, usecols=["distance"]).distance.max())
+        else:
+            print(f"[skip] {d}: no config.json or curves.csv to read the largest distance from")
+            continue
+        for col in ("feature", "probe"):
+            if col not in df:
+                df[col] = "-"
         frames.append(df)
     if not frames:
         raise SystemExit(f"no halflife.csv under {a.results}/*/")
     hl = pd.concat(frames)
     hl = hl[(hl.feature == a.feature) & (hl.probe == a.probe) & (hl.readout == "per_distance")
-            & (hl.metric == a.metric) & (hl.decodable_at_d0)]
+            & (hl.metric == a.metric) & (hl.decodable_at_d0.astype(str) == "True")]
+    if hl.empty:
+        raise SystemExit("no decodable per-distance probe rows match the filters")
     hl["h"] = np.where(hl.censored, 2 * hl.d_max, hl.halflife)
     # normalized depth so models with different layer counts are comparable
     hl["depth"] = hl.groupby("model").layer.transform(lambda s: s / max(s.max(), 1))

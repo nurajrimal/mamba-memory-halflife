@@ -15,6 +15,8 @@ p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu
 p.add_argument("--tiny-random", action="store_true")
 p.add_argument("--seq-len", type=int, default=256)
 a = p.parse_args()
+torch.backends.cuda.matmul.allow_tf32 = False   # same settings as the experiment scripts
+torch.backends.cudnn.allow_tf32 = False
 
 sm = load_model(a.model, a.device, "float32", tiny_random=a.tiny_random)
 r = verify_against_hf(sm, sm.cfg.vocab_size, seq_len=a.seq_len)

@@ -106,10 +106,11 @@ class StatefulMamba:
 
     # ------------------------------------------------------------------ public
     @torch.no_grad()
-    def forward_segment(self, ids: torch.Tensor, state: list, capture_layers=(), track_dt: bool = False,
-                        capture_pos=None) -> SegmentOutput:
-        """Run tokens `ids` (B, T) starting from `state`. Captures the state of
-        `capture_layers` at the END of the segment (i.e. after token T-1)."""
+    def forward_segment(self, ids: torch.Tensor, state: list, capture_layers=(), track_dt: bool = False
+                        ) -> SegmentOutput:
+        """Run tokens `ids` (B, T) starting from `state`. Captures the SSM state and the
+        residual stream of `capture_layers` at the END of the segment (after token T-1).
+        There is no padding support: every row must be real tokens."""
         capture_layers = set(capture_layers)
         h = self.embeddings(ids)
         new_state, captures, dt_sums = [], {}, {}
@@ -122,11 +123,7 @@ class StatefulMamba:
             h = residual + y
             new_state.append(st)
             if l in capture_layers:
-                if capture_pos is None:
-                    resid = h[:, -1]
-                else:  # per-example position (e.g. last real token of a right-padded query)
-                    resid = h[torch.arange(h.shape[0], device=h.device), capture_pos]
-                captures[l] = {"ssm": st["ssm"], "resid": resid.float()}
+                captures[l] = {"ssm": st["ssm"], "resid": h[:, -1].float()}
                 if dts is not None:
                     dt_sums[l] = dts
         return SegmentOutput(hidden=h, state=new_state, captures=captures, dt_sum=dt_sums,
@@ -164,6 +161,10 @@ def verify_against_hf(sm: StatefulMamba, vocab_size: int, seq_len: int = 96, bat
 
 
 def load_model(name: str, device: str, dtype: str = "float32", scan_chunk: int = 64, tiny_random: bool = False):
+    """Mamba-1 by default; Mamba-2 when the name contains 'mamba2' (or 'tiny-mamba2' for a test model)."""
+    from .model_mamba2 import is_mamba2, load_mamba2
+    if is_mamba2(name):
+        return load_mamba2(name, device, dtype, scan_chunk, tiny_random=tiny_random)
     from transformers import MambaConfig, MambaForCausalLM
 
     tdtype = {"float32": torch.float32, "bfloat16": torch.bfloat16, "float16": torch.float16}[dtype]

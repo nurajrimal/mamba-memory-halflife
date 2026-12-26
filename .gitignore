@@ -7,3 +7,6 @@ results*/
 *.pt
 *.npy
 .DS_Store
+logs/
+paper_tables/
+*.out
