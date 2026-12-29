@@ -118,8 +118,8 @@ and `opinion_end` (the stance is the last thing in the passage). `--concepts all
 ```bibtex
 @article{rimal2026mambaforget,
   title   = {What Does Mamba Forget, and When? Per-Concept Memory Half-Lives in the State of Selective State Space Models},
-  author  = {Rimal, Nuraj and Acharya, Pratyush and Timalsina, Abin and Dhakal, Habish},
-  journal = {arXiv preprint arXiv:XXXX.XXXXX},
+  author  = {Rimal, Nuraj and Acharya, Pratyush and Timilsina, Abin and Dhakal, Habish and Bhattarai, Piyush Mohan},
+  journal = {arXiv preprint arXiv:2612.42536},
   year    = {2026}
 }
 ```
